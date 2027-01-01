@@ -5,7 +5,7 @@
 //                           then writes the report to evals/RESULTS.md.
 //
 // Each case gets three checks:
-//   1. Tool check     (code)   did the agent call the expected tool?
+//   1. Tool check     (code)   did the agent call the expected tool (or no tool, when none is expected)?
 //   2. Keyword check  (code)   are the required words in the reply, and the forbidden ones absent?
 //   3. Judge          (Claude) does the reply meet the written criteria?
 // "Right answer" means checks 2 and 3 both pass.
@@ -32,6 +32,7 @@ interface EvalCase {
   category: string;
   input: string;
   expected_tool: string | null;
+  allowed_tools?: string[]; // only with expected_tool null: tools that are tolerated
   keywords_all: string[];
   keywords_none: string[];
   judge_criteria: string;
@@ -67,8 +68,9 @@ type CaseResult =
 
 // ---------- Check 1: tool ----------
 
-function checkTool(expected: string | null, called: string[]): boolean {
-  if (expected === null) return called.length === 0; // no tool may be called
+function checkTool(expected: string | null, allowed: string[], called: string[]): boolean {
+  // No tool is required: pass if nothing was called, or only tools the case tolerates.
+  if (expected === null) return called.every((name) => allowed.includes(name));
   return called.includes(expected); // the expected tool must be among the calls
 }
 
@@ -157,7 +159,7 @@ async function runCase(client: Anthropic, file: CasesFile, testCase: EvalCase): 
     // The same function the chat API route calls, so the eval tests the real thing.
     const agent = await runAgent([{ role: "user", content: testCase.input }]);
 
-    const toolPass = checkTool(testCase.expected_tool, agent.toolCalls.map((call) => call.name));
+    const toolPass = checkTool(testCase.expected_tool, testCase.allowed_tools ?? [], agent.toolCalls.map((call) => call.name));
     const keywordProblems = checkKeywords(testCase, agent.text);
     const criteria = [...file.categories[testCase.category].criteria, testCase.judge_criteria];
     const verdict = await judge(client, testCase, criteria, agent);
@@ -176,7 +178,8 @@ async function runCase(client: Anthropic, file: CasesFile, testCase: EvalCase): 
   } catch (error) {
     // An API failure says nothing about the assistant's quality, so it is recorded
     // as an error and kept out of the scores instead of being counted as a wrong answer.
-    const message = error instanceof Anthropic.APIError ? `Claude API error (status ${error.status})` : String(error);
+    // A connection failure has no HTTP status, so fall back to the error's name.
+    const message = error instanceof Anthropic.APIError ? `Claude API error (${error.status ?? error.name})` : String(error);
     return { status: "error", testCase, message };
   }
 }
@@ -202,6 +205,10 @@ function validateCases(file: CasesFile): string[] {
       problems.push(`${where}: keywords_all and keywords_none must be lists`);
     }
     if (!testCase.judge_criteria) problems.push(`${where}: missing judge_criteria`);
+    if (testCase.allowed_tools) {
+      if (testCase.expected_tool !== null) problems.push(`${where}: allowed_tools only makes sense when expected_tool is null`);
+      for (const name of testCase.allowed_tools) if (!toolNames.includes(name)) problems.push(`${where}: unknown tool "${name}" in allowed_tools`);
+    }
 
     // The category decides which tool behaviour is expected.
     if (testCase.category === "off_topic" && testCase.expected_tool !== null) problems.push(`${where}: off-topic cases must expect no tool`);
@@ -234,10 +241,12 @@ function selfTestGraders(): string[] {
     ["a correct reply passes the keyword check", checkKeywords(sample, "طلبك مقبول، رقم التذكرة NB-T-12345").length === 0],
     ["an empty reply fails the keyword check", checkKeywords(sample, "").length > 0],
     ["a forbidden word fails the keyword check", checkKeywords(sample, "accepted nb-t-1 باريس").length > 0],
-    ["the expected tool among other calls passes", checkTool("track_application", ["search_programs", "track_application"])],
-    ["a missing expected tool fails", !checkTool("track_application", [])],
-    ["no tools passes when none is expected", checkTool(null, [])],
-    ["any tool fails when none is expected", !checkTool(null, ["search_programs"])],
+    ["the expected tool among other calls passes", checkTool("track_application", [], ["search_programs", "track_application"])],
+    ["a missing expected tool fails", !checkTool("track_application", [], [])],
+    ["no tools passes when none is expected", checkTool(null, [], [])],
+    ["any tool fails when none is expected", !checkTool(null, [], ["search_programs"])],
+    ["a tolerated tool passes when none is expected", checkTool(null, ["search_programs"], ["search_programs"])],
+    ["a tool outside the tolerated list fails", !checkTool(null, ["search_programs"], ["handoff_to_staff"])],
   ];
   return checks.filter(([, passed]) => !passed).map(([description]) => `grader self-test failed: ${description}`);
 }
@@ -281,7 +290,8 @@ function renderReport(file: CasesFile, results: CaseResult[], seconds: number): 
   lines.push(summaryRow("**All cases**", graded), "");
   lines.push("- **Right tool:** the expected tool was called (or, for off-topic cases, no tool at all).");
   lines.push("- **Right answer:** the keyword check and the Claude judge both passed.");
-  lines.push("- Each case ran once, and with 20 cases a single case is worth 5 points overall, so small differences between runs are noise.");
+  const pointsPerCase = graded.length === 0 ? 0 : Math.round((100 / graded.length) * 10) / 10;
+  lines.push(`- Each case ran once, and with ${graded.length} cases a single case is worth ${pointsPerCase} points overall, so small differences between runs are noise.`);
   if (errors.length > 0) {
     lines.push(`- ⚠️ ${errors.length} case(s) hit an API error and are left out of the percentages: ${errors.map((r) => r.testCase.id).join(", ")}.`);
   }
@@ -291,7 +301,8 @@ function renderReport(file: CasesFile, results: CaseResult[], seconds: number): 
   lines.push("## Per case", "");
   lines.push("| Case | Expected tool | Tools called | Tool | Keywords | Judge | Stop reason |", "| --- | --- | --- | --- | --- | --- | --- |");
   for (const r of results) {
-    const expected = r.testCase.expected_tool ?? "(none)";
+    const tolerated = r.testCase.allowed_tools?.length ? `(none, or ${r.testCase.allowed_tools.join(", ")})` : "(none)";
+    const expected = r.testCase.expected_tool ?? tolerated;
     if (r.status === "error") {
       lines.push(`| ${r.testCase.id} | ${expected} | – | ⚠️ error | – | – | ${cell(r.message)} |`);
       continue;

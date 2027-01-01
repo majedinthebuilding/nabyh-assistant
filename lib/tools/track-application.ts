@@ -14,7 +14,7 @@ function run(input: unknown): ToolResult {
   if (!TRACKING_NO_FORMAT.test(trackingNo)) {
     return {
       ok: false,
-      error: `"${raw}" is not a valid tracking number. The format is NB-S-2026-000XX. Ask the user to check the number.`,
+      error: `"${raw}" is not a valid tracking number. The format is NB-S-2026-000XX. Ask the user to send the full number. Do not complete or correct it yourself.`,
     };
   }
 
@@ -22,7 +22,7 @@ function run(input: unknown): ToolResult {
   if (!application) {
     return {
       ok: false,
-      error: `No application was found with tracking number ${trackingNo}. Tell the user it was not found and ask them to check the number. Do not guess a status.`,
+      error: `No application was found with tracking number ${trackingNo}. Tell the user it was not found and ask them to check the number and send it again. Do not guess a status, and do not guess which part of the number is wrong.`,
     };
   }
 
@@ -36,7 +36,7 @@ export const trackApplication: ToolModule = {
       "Look up the status of an application by its tracking number. " +
       "Call this whenever the user gives a tracking number or asks about the status of their application. " +
       "Returns the program name, the current status and the date of the last update. " +
-      "If the number is malformed or does not exist, it returns an error: in that case tell the user the number was not found.",
+      "If the number is malformed or does not exist, it returns an error: in that case tell the user the number was not found and ask them to send it again. Do not complete or correct a number yourself.",
     input_schema: {
       type: "object",
       properties: {
