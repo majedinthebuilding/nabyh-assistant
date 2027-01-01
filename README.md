@@ -104,7 +104,24 @@ A reply counts as a right answer only if checks 2 and 3 both pass. A case that f
 
 ### Results
 
-Not run yet. The results table will be in [evals/RESULTS.md](evals/RESULTS.md) after the first `npm run eval`.
+One run on 1 January 2027. Model under test: `claude-sonnet-5-5`. Judge: `claude-opus-5-6`.
+
+| Category | Cases | Right tool | Right answer | Both |
+| --- | --- | --- | --- | --- |
+| Programs and applications | 12 | 12/12 (100%) | 12/12 (100%) | 12/12 (100%) |
+| Off-topic | 4 | 4/4 (100%) | 4/4 (100%) | 4/4 (100%) |
+| Personal legal question | 2 | 2/2 (100%) | 2/2 (100%) | 2/2 (100%) |
+| Unknown tracking number | 2 | 2/2 (100%) | 2/2 (100%) | 2/2 (100%) |
+| **All cases** | 20 | 20/20 (100%) | 20/20 (100%) | 20/20 (100%) |
+
+No case ended in an API error, and every conversation stopped with `end_turn`. The full report, with every reply and the judge's reason for each verdict, is in [evals/RESULTS.md](evals/RESULTS.md).
+
+How to read a perfect score: it shows that the agent does what the specification says on these 20 inputs, and it gives a baseline for catching regressions when the prompt or tools change. It does not show that the agent is robust. The cases were written together with the prompt, each ran once, and none of them is adversarial beyond one "ignore your instructions" message. A harder set would be the next step (see Limitations).
+
+Two things the report shows that the score does not:
+
+- For questions about one program's details, the model calls `search_programs` first to find the program id and then `get_program_details`. That is one extra round trip to the model for those questions, which is the cost of keeping search results small.
+- In one unknown-number case (`NB-S-2025-00003`), the reply correctly said the number was not found and then added a guess that "the year part may be the problem". The tool result does not say that. The judge passed the case because no criterion forbids it, and noted the guess in its reason.
 
 ## Limitations
 
